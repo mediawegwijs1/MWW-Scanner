@@ -83,20 +83,26 @@ De worker voegt direct na `<head>` een `<style>`- en `<script>`-blok toe:
 
 ### Add File-knop aanpassingen
 
-De knop wordt herkend aan de selector `button[data-upload-more-trigger="true"]`.
+Een script in de worker zoekt de knop en geeft hem de vaste class **`mww-add-file`**. Alle styling hangt aan die class, zodat het blijft werken als file.kiwi de knop hernoemt. Een knop (`button`, `[role="button"]`, `label` of `a`, max. 40 tekens tekst) wordt herkend als:
+
+- de tekst of `aria-label` overeenkomt met `PATTERN`: bijv. "Add File(s)", "Add files", "Add more files", "Upload (more) files", "Select/Choose/Browse files", **of**
+- het een `button` is met een attribuut dat lijkt op `data-upload-more-trigger`, `data-upload-trigger` of `data-add-file` (`ATTR_PATTERN`).
+
+De oude selector `button[data-upload-more-trigger="true"]` staat ook nog in de CSS als reserve.
 
 | Aanpassing | Hoe |
 |---|---|
 | **Groter** | CSS: `font-size: 1.4rem`, `padding: 18px 36px`, `min-height: 64px`, `min-width: 260px`, groter icoon (`svg` 1.6em) |
 | **Pulseren** | CSS-animatie `pulse-attention`: elke 1,5 s groeit de knop naar 104% met een groene gloed |
-| **Nederlandse tekst** | Script vervangt "Add File(s)" door **"Bestand toevoegen"** (ook `aria-label`). Een `MutationObserver` houdt dit vast als de pagina de knop opnieuw tekent. De rest van de pagina blijft Engels. |
+| **Nederlandse tekst** | Script vervangt de Engelse tekst door **"Bestand toevoegen"** (ook `aria-label`), ook als de tekst over meerdere elementen verdeeld is. Een `MutationObserver` houdt dit vast als de pagina de knop opnieuw tekent. De rest van de pagina blijft Engels. |
 
 Waar pas je wat aan in de [worker-code](#volledige-worker-code):
 - **Knopgrootte:** het CSS-blok onder `/* Add File knop: groter + pulseren */`
 - **Animatie:** `@keyframes pulse-attention`
-- **Knoptekst:** `NL_TEXT` (nieuwe tekst) en `PATTERN` (welke Engelse tekst vervangen wordt)
+- **Knoptekst:** `NL_TEXT` (nieuwe tekst)
+- **Herkenning:** `PATTERN` (Engelse knoptekst) en `ATTR_PATTERN` (attribuutnaam)
 
-> ⚠️ Als file.kiwi het attribuut `data-upload-more-trigger` of de tekst "Add File" wijzigt, vallen deze aanpassingen stil weg. Controleer dan via *Inspecteren* in de browser wat de knop nu heet en pas de selector of `PATTERN` aan.
+> ⚠️ Als file.kiwi de knoptekst wijzigt naar iets wat niet in `PATTERN` past, valt de aanpassing stil weg. Controleer dan via *Inspecteren* in de browser wat er op de knop staat en breid `PATTERN` uit.
 
 ### Worker aanpassen en deployen
 
@@ -163,7 +169,10 @@ export default {
             zoom: 0.94; /* Past net dat onderste randje direct in beeld */
           }
 
-          /* Add File knop: groter + pulseren */
+          /* Add File knop: groter + pulseren.
+             De class mww-add-file wordt door het script hieronder gezet,
+             zodat dit blijft werken als file.kiwi attributen hernoemt. */
+          .mww-add-file,
           button[data-upload-more-trigger="true"] {
             font-size: 1.4rem !important;
             font-weight: bold !important;
@@ -175,6 +184,7 @@ export default {
           }
 
           /* Icoon in de knop meeschalen */
+          .mww-add-file svg,
           button[data-upload-more-trigger="true"] svg {
             width: 1.6em !important;
             height: 1.6em !important;
@@ -195,30 +205,67 @@ export default {
           Object.defineProperty(navigator, 'language', { get: () => 'en-US' });
           Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
 
-          // Alleen de Add File knop vertalen naar het Nederlands
+          // Add File knop herkennen, markeren (class) en vertalen naar het Nederlands
           (function () {
-            var SELECTOR = 'button[data-upload-more-trigger="true"]';
+            var CLASS = 'mww-add-file';
             var NL_TEXT = 'Bestand toevoegen';
-            var PATTERN = /add\\s*files?/i;
+            // Elementen die een knop kunnen zijn
+            var CANDIDATES = 'button, [role="button"], label, a';
+            // Herkennen op attribuutnaam (oud: data-upload-more-trigger, bijv. ook data-upload-trigger, data-add-file)
+            var ATTR_PATTERN = /^data-(.*-)?(upload-(more|trigger)|add-?files?)/i;
+            // Herkennen op tekst; ook "Add File(s)", "Add more files", "Upload files", "Select files"
+            var PATTERN = /(add|upload|select|choose|browse)\\s*(more\\s*)?files?(\\s*\\(s\\))?/i;
 
-            function translateButton() {
-              document.querySelectorAll(SELECTOR).forEach(function (btn) {
-                var walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
-                var node;
-                while ((node = walker.nextNode())) {
-                  if (PATTERN.test(node.nodeValue)) {
-                    node.nodeValue = node.nodeValue.replace(PATTERN, NL_TEXT);
-                  }
+            function hasUploadAttr(el) {
+              for (var i = 0; i < el.attributes.length; i++) {
+                if (ATTR_PATTERN.test(el.attributes[i].name)) return true;
+              }
+              return false;
+            }
+
+            function isAddFileButton(el) {
+              if (el.classList.contains(CLASS)) return true;
+              var text = (el.textContent || '').trim();
+              if (text.length > 40) return false; // geen grote containers
+              return PATTERN.test(text) || PATTERN.test(el.getAttribute('aria-label') || '') ||
+                (el.tagName === 'BUTTON' && hasUploadAttr(el));
+            }
+
+            function translate(btn) {
+              var walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+              var nodes = [], node, replaced = false;
+              while ((node = walker.nextNode())) {
+                if (node.nodeValue.trim()) nodes.push(node);
+              }
+              nodes.forEach(function (n) {
+                if (PATTERN.test(n.nodeValue)) {
+                  n.nodeValue = n.nodeValue.replace(PATTERN, NL_TEXT);
+                  replaced = true;
                 }
-                if (btn.getAttribute('aria-label') !== NL_TEXT) {
-                  btn.setAttribute('aria-label', NL_TEXT);
-                }
+              });
+              // Tekst verspreid over meerdere nodes (bijv. "Add" + "File(s)")
+              if (!replaced && PATTERN.test(btn.textContent || '') && nodes.length) {
+                nodes[0].nodeValue = NL_TEXT;
+                for (var i = 1; i < nodes.length; i++) nodes[i].nodeValue = '';
+              }
+              if (btn.getAttribute('aria-label') !== NL_TEXT) {
+                btn.setAttribute('aria-label', NL_TEXT);
+              }
+            }
+
+            function update() {
+              document.querySelectorAll(CANDIDATES).forEach(function (el) {
+                if (!isAddFileButton(el)) return;
+                // Alleen het buitenste knop-element markeren
+                if (el.parentElement && el.parentElement.closest('.' + CLASS)) return;
+                if (!el.classList.contains(CLASS)) el.classList.add(CLASS);
+                translate(el);
               });
             }
 
             function start() {
-              translateButton();
-              new MutationObserver(translateButton).observe(document.body, {
+              update();
+              new MutationObserver(update).observe(document.body, {
                 childList: true, subtree: true, characterData: true
               });
             }
